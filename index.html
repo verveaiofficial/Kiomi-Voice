@@ -609,7 +609,11 @@
           });
         }
 
-        if (!res.ok) throw new Error('TTS failed');
+        if (!res.ok) {
+          let m = 'TTS failed';
+          try { m = (await res.json()).error || m; } catch (e) {}
+          throw new Error(m);
+        }
         const blob = await res.blob();
         if (!blob.size) throw new Error('Empty audio');
         if (!callActive) { speaking = false; return; }
@@ -639,6 +643,7 @@
         }
       } catch (e) {
         if (ttsAudio) { ttsAudio.onended = null; ttsAudio.onerror = null; }
+        setStatus('Voice error: ' + e.message);
         browserSpeak(text);
       }
     }
