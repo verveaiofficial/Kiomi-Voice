@@ -622,7 +622,11 @@
         const blob = await res.blob();
         if (!blob.size) throw new Error('Empty audio');
         if (!callActive) { speaking = false; return; }
-        if (!audioCtx) throw new Error('Audio not unlocked');
+        if (!audioCtx) {
+          const AC = window.AudioContext || window.webkitAudioContext;
+          if (!AC) throw new Error('Audio not supported in this browser');
+          audioCtx = new AC();
+        }
 
         const bytes = await blob.arrayBuffer();
         const buffer = await audioCtx.decodeAudioData(bytes);
