@@ -524,7 +524,7 @@
 
         const reply = cleanForSpeech(data.reply || 'I could not get that.');
         history.push({ role: 'assistant', text: reply });
-        quixCaption.textContent = reply;
+        quixCaption.textContent = reply.replace(/\[[^\]]*\]/g, '').replace(/\s+/g, ' ').trim();
         thinking = false; speak(reply);
       } catch (err) {
         thinking = false;
