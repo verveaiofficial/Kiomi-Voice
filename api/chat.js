@@ -1,7 +1,5 @@
 const NVIDIA_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const DEFAULT_CHAT_MODEL = 'nvidia/nemotron-3.5-bolt-e4b';
-const DEFAULT_TTS_MODEL = 'gemini-2.5-flash-preview-tts';
-const DEFAULT_VOICE = 'Leda';
 const ELEVEN_VOICE_ID = '21m00Tcm4TlvDq8ikWAM'; // Rachel (ElevenLabs premade)
 const ELEVEN_MODEL_ID = 'eleven_turbo_v2_5';
 
@@ -134,7 +132,7 @@ async function nvidiaChat(system, messages) {
 
 async function elevenTts(text) {
   const key = (process.env.ELEVENLABS_API_KEY || '').trim();
-  if (!key) return null;
+  if (!key) return { ok: false, message: 'Missing ELEVENLABS_API_KEY in Vercel env.' };
   try {
     const response = await fetch(
       'https://api.elevenlabs.io/v1/text-to-speech/' + ELEVEN_VOICE_ID + '?output_format=mp3_44100_128',
@@ -144,10 +142,15 @@ async function elevenTts(text) {
         body: JSON.stringify({ text: text.slice(0, 5000), model_id: ELEVEN_MODEL_ID })
       }
     );
-    if (!response.ok) return null;
-    return Buffer.from(await response.arrayBuffer());
+    if (!response.ok) {
+      const t = await response.text().catch(() => '');
+      let msg = 'ElevenLabs error ' + response.status;
+      try { const d = JSON.parse(t); msg = (d.detail && (d.detail.message || d.detail.status)) || d.message || msg; } catch (e) {}
+      return { ok: false, message: msg };
+    }
+    return { ok: true, buffer: Buffer.from(await response.arrayBuffer()) };
   } catch (e) {
-    return null;
+    return { ok: false, message: 'ElevenLabs unreachable.' };
   }
 }
 
@@ -225,66 +228,14 @@ module.exports = async function handler(req, res) {
 
   if (body.mode === 'tts') {
     const text = String(body.text || '').trim();
-    const voice = String(body.voice || DEFAULT_VOICE).trim();
-
     if (!text) return res.status(400).json({ error: 'No text to speak.' });
 
-    const mp3 = await elevenTts(text);
-    if (mp3 && mp3.length) {
-      res.setHeader('Content-Type', 'audio/mpeg');
-      res.setHeader('Cache-Control', 'no-store');
-      return res.status(200).send(mp3);
-    }
+    const result = await elevenTts(text);
+    if (!result.ok) return res.status(502).json({ error: result.message });
 
-    if (!keys.length) return res.status(500).json({ error: 'ElevenLabs failed and no GEMINI_API_KEY(S) for fallback.' });
-
-    const requested = String(body.model || DEFAULT_TTS_MODEL).trim();
-    const modelChain = [requested, ...TTS_MODEL_CHAIN].filter((m, i, a) => m && a.indexOf(m) === i);
-
-    const sentences = text.match(/[^.!?]+[.!?]+|[^.!?]+$/g) || [text];
-    const chunks = [];
-    let current = '';
-    for (const s of sentences) {
-      if ((current + s).length > 450 && current.length > 0) { chunks.push(current.trim()); current = s; }
-      else current += s;
-    }
-    if (current.trim()) chunks.push(current.trim());
-
-    let allPcm = Buffer.alloc(0);
-    let finalSampleRate = 24000;
-
-    for (let ci = 0; ci < chunks.length; ci++) {
-      if (ci > 0) await new Promise(r => setTimeout(r, 200));
-
-      for (const model of modelChain) {
-        const result = await geminiPost('models/' + encodeURIComponent(model) + ':generateContent', {
-          contents: [{ parts: [{ text: chunks[ci] }] }],
-          generationConfig: {
-            responseModalities: ['AUDIO'],
-            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } }
-          }
-        }, keys);
-
-        if (!result.ok) continue;
-
-        const parts = (result.data.candidates && result.data.candidates[0] && result.data.candidates[0].content && result.data.candidates[0].content.parts) || [];
-        const part = parts.find(p => p.inlineData && p.inlineData.data);
-        if (!part) continue;
-
-        const mime = part.inlineData.mimeType || '';
-        const rateMatch = mime.match(/rate=(\d+)/);
-        finalSampleRate = rateMatch ? parseInt(rateMatch[1], 10) : 24000;
-
-        allPcm = Buffer.concat([allPcm, Buffer.from(part.inlineData.data, 'base64')]);
-        break;
-      }
-    }
-
-    if (!allPcm.length) return res.status(502).json({ error: 'Gemini returned no audio.' });
-
-    res.setHeader('Content-Type', 'audio/wav');
+    res.setHeader('Content-Type', 'audio/mpeg');
     res.setHeader('Cache-Control', 'no-store');
-    return res.status(200).send(pcmToWav(allPcm, finalSampleRate));
+    return res.status(200).send(result.buffer);
   }
 
   const messages = Array.isArray(body.messages) ? body.messages : [];
