@@ -1,7 +1,7 @@
 const NVIDIA_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const DEFAULT_CHAT_MODEL = 'nvidia/nemotron-3.5-bolt-e4b';
-const ELEVEN_VOICE_ID = 'eXpIbVcVbLo8ZJQDlDnl';
-const ELEVEN_MODEL_ID = 'eleven_turbo_v2_5';
+const ELEVEN_VOICE_ID = 'XrExE9yKIg1WjnnlVkGX';
+const ELEVEN_MODEL_ID = 'eleven_v3';
 
 const TTS_MODEL_CHAIN = [
   'gemini-3.1-flash-tts-preview',
