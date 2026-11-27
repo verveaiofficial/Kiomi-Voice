@@ -185,7 +185,10 @@
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
-    let recognition = null;
+    let rec = null;
+    let restartTimer = null;
+    let lastEvent = 0;
+    let replyWords = new Set();
     let callActive = false;
     let thinking = false;
     let speaking = false;
@@ -360,11 +363,7 @@
     }
 
     function applyLang() {
-      if (recognition) recognition.lang = listenLang;
-      if (callActive && !speaking && !thinking) {
-        stopRecognition();
-        setTimeout(safeStart, 200);
-      }
+      if (callActive) restartRecognizer();
     }
 
     function openSheet() { sheetOverlay.classList.add('open'); sheet.classList.add('open'); }
@@ -384,7 +383,7 @@
       if (state === 'idle') setStatus('...');
       if (state === 'listening') setStatus('Listening...');
       if (state === 'thinking') setStatus('Thinking...');
-      if (state === 'speaking') setStatus('Quix is speaking... tap orb to interrupt.');
+      if (state === 'speaking') setStatus('Quix is speaking... talk or tap to interrupt.');
     }
 
     if ('speechSynthesis' in window) {
@@ -394,8 +393,6 @@
 
     if (!SpeechRecognition) {
       setStatus('Speech recognition is not supported in this browser.');
-    } else {
-      initRecognition();
     }
 
     orbZone.addEventListener('click', () => {
@@ -404,80 +401,134 @@
       if (ttsAudio && !ttsAudio.paused) { stopSpeaking(); resumeListening(); }
     });
 
-    function initRecognition() {
-      recognition = new SpeechRecognition();
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.lang = listenLang;
+    function tokens(str) {
+      return String(str || '').replace(/\[[^\]]*\]/g, ' ').toLowerCase().split(/[^\p{L}\p{N}']+/u).filter(Boolean);
+    }
 
-      recognition.onresult = (event) => {
-        if (!callActive || speaking || thinking) return;
+    function bargeIn() {
+      stopSpeaking();
+      speaking = false;
+      setState('listening');
+    }
 
-        let interim = '';
-        let finalAdd = '';
+    function newRecognizer() {
+      const r = new SpeechRecognition();
+      r.continuous = true;
+      r.interimResults = true;
+      r.lang = listenLang;
 
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const chunk = event.results[i][0].transcript || '';
-          if (event.results[i].isFinal) finalAdd += chunk + ' ';
-          else interim += chunk;
-        }
+      r.onstart = () => { lastEvent = performance.now(); };
+      r.onresult = (event) => handleResult(event);
 
-        if (finalAdd && finalTranscript) {
-          const cleanFinal = finalAdd.trim();
-          const cleanBuffer = finalTranscript.trim();
-          if (cleanFinal.startsWith(cleanBuffer) || cleanFinal === cleanBuffer) {
-            finalTranscript = cleanFinal;
-          } else if (cleanBuffer.includes(cleanFinal)) {
-            // duplicate, ignore
-          } else {
-            finalTranscript += ' ' + cleanFinal;
-          }
-        } else {
-          finalTranscript += ' ' + finalAdd;
-        }
-
-        finalTranscript = finalTranscript.replace(/\s+/g, ' ').trim();
-        interimTranscript = interim.replace(/\s+/g, ' ').trim();
-
-        const live = [finalTranscript, interimTranscript].filter(Boolean).join(' ');
-        userCaption.textContent = live || '—';
-
-        clearTimeout(silenceTimer);
-        if (live.trim()) {
-          silenceTimer = setTimeout(() => {
-            const text = live.trim().slice(0, 500);
-            if (text) {
-              sendToQuix(text);
-              finalTranscript = '';
-              interimTranscript = '';
-            }
-          }, 1200);
-        }
-      };
-
-      recognition.onerror = (event) => {
+      r.onerror = (event) => {
+        lastEvent = performance.now();
         if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-          callActive = false; setState('idle');
+          callActive = false; stopRecognition(); setState('idle');
           setStatus('Mic blocked. Tap anywhere and allow mic.');
           return;
         }
-        if (callActive && !speaking && !thinking) setTimeout(safeStart, 250);
+        if (event.error !== 'no-speech' && event.error !== 'aborted') {
+          setStatus('Mic error: ' + event.error + '. Retrying...');
+        }
       };
 
-      recognition.onend = () => {
-        if (callActive && !speaking && !thinking) setTimeout(safeStart, 180);
+      r.onend = () => {
+        if (rec === r) rec = null;
+        if (callActive) scheduleRestart(300);
       };
+      return r;
+    }
+
+    function handleResult(event) {
+      lastEvent = performance.now();
+      if (!callActive || thinking) return;
+
+      let interim = '';
+      let finalAdd = '';
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const chunk = event.results[i][0].transcript || '';
+        if (event.results[i].isFinal) finalAdd += chunk + ' ';
+        else interim += chunk;
+      }
+
+      if (speaking) {
+        // Ignore Quix's own voice coming back through the mic. Only real speech interrupts her.
+        const words = tokens((finalAdd + ' ' + interim).trim());
+        if (words.length < 2) return;
+        const echoed = words.filter(w => replyWords.has(w)).length / words.length;
+        if (echoed >= 0.5) return;
+        bargeIn();
+      }
+
+      if (finalAdd && finalTranscript) {
+        const cleanFinal = finalAdd.trim();
+        const cleanBuffer = finalTranscript.trim();
+        if (cleanFinal.startsWith(cleanBuffer) || cleanFinal === cleanBuffer) {
+          finalTranscript = cleanFinal;
+        } else if (cleanBuffer.includes(cleanFinal)) {
+          // duplicate, ignore
+        } else {
+          finalTranscript += ' ' + cleanFinal;
+        }
+      } else {
+        finalTranscript += ' ' + finalAdd;
+      }
+
+      finalTranscript = finalTranscript.replace(/\s+/g, ' ').trim();
+      interimTranscript = interim.replace(/\s+/g, ' ').trim();
+
+      const live = [finalTranscript, interimTranscript].filter(Boolean).join(' ');
+      userCaption.textContent = live || '—';
+
+      clearTimeout(silenceTimer);
+      if (live.trim()) {
+        silenceTimer = setTimeout(() => {
+          const text = live.trim().slice(0, 500);
+          if (text) {
+            sendToQuix(text);
+            finalTranscript = '';
+            interimTranscript = '';
+          }
+        }, 1200);
+      }
     }
 
     function safeStart() {
-      if (!recognition || !callActive) return;
-      try { recognition.start(); setState('listening'); } catch (e) {}
+      if (!SpeechRecognition || !callActive || rec) return;
+      rec = newRecognizer();
+      lastEvent = performance.now();
+      try { rec.start(); } catch (e) { rec = null; scheduleRestart(800); return; }
+      if (!speaking && !thinking) setState('listening');
+    }
+
+    function scheduleRestart(delay) {
+      if (restartTimer) return;
+      restartTimer = setTimeout(() => {
+        restartTimer = null;
+        if (callActive) safeStart();
+      }, delay);
     }
 
     function stopRecognition() {
-      if (!recognition) return;
-      try { if (recognition.abort) recognition.abort(); else recognition.stop(); } catch (e) {}
+      clearTimeout(restartTimer); restartTimer = null;
+      const r = rec; rec = null;
+      if (r) {
+        r.onend = null; r.onerror = null; r.onresult = null;
+        try { r.abort(); } catch (e) {}
+      }
     }
+
+    function restartRecognizer() {
+      stopRecognition();
+      if (callActive) scheduleRestart(200);
+    }
+
+    // Keeps listening alive on Android Chrome, where the mic can stall silently.
+    setInterval(() => {
+      if (!callActive) return;
+      if (!rec) { scheduleRestart(300); return; }
+      if (!thinking && performance.now() - lastEvent > 20000) restartRecognizer();
+    }, 3000);
 
     function stopSpeaking() {
       if (ttsAudio) { ttsAudio.onended = null; ttsAudio.onerror = null; ttsAudio.pause(); }
@@ -515,7 +566,7 @@
       if (/\b(stop|end|hang up|quit)( the)? call\b|\bhang up\b/i.test(clean)) { endCall(); return; }
 
       history.push({ role: 'user', text: clean });
-      thinking = true; setState('thinking'); stopRecognition();
+      thinking = true; setState('thinking');
 
       try {
         const res = await fetch('/api/chat', {
@@ -538,6 +589,7 @@
 
     async function speak(text) {
       if (!callActive) return;
+      replyWords = new Set(tokens(text));
       speaking = true; setState('speaking');
 
       try {
