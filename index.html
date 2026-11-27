@@ -205,6 +205,8 @@
     let ttsAudio = null;
     let currentUrl = null;
     let pendingUrl = null;
+    let pendingBuffer = null;
+    let currentSource = null;
     let lastUnlock = 0;
 
     const history = [];
@@ -310,31 +312,20 @@
       } catch (e) {}
     }
 
+    function flushPending() {
+      if (!pendingBuffer || !audioCtx || audioCtx.state !== 'running') return;
+      const buffer = pendingBuffer;
+      pendingBuffer = null;
+      playBuffer(buffer);
+    }
+
     function unlock() {
       try {
         const AC = window.AudioContext || window.webkitAudioContext;
-        if (AC) {
-          if (!audioCtx) audioCtx = new AC();
-          if (audioCtx.state === 'suspended') audioCtx.resume();
-          if (audioCtx.state === 'running') attachGraph();
-        }
+        if (AC && !audioCtx) audioCtx = new AC();
+        if (audioCtx && audioCtx.state !== 'running') audioCtx.resume().then(flushPending).catch(() => {});
+        else flushPending();
       } catch (e) {}
-
-      if (!ttsAudio) ttsAudio = new Audio();
-      if (!ttsAudio.dataset.primed) {
-        // Play a silent clip inside the user's tap so the browser allows later replies to play on their own.
-        ttsAudio.dataset.primed = '1';
-        ttsAudio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
-        ttsAudio.play().catch(() => {});
-      }
-
-      if (pendingUrl && ttsAudio) {
-        lastUnlock = performance.now();
-        ttsAudio.src = pendingUrl;
-        pendingUrl = null;
-        setState('speaking');
-        ttsAudio.play().catch(() => {});
-      }
 
       if (!callActive) startCall();
     }
@@ -397,8 +388,8 @@
 
     orbZone.addEventListener('click', () => {
       if (!callActive || !speaking) return;
-      if (performance.now() - lastUnlock < 600) return;
-      if (ttsAudio && !ttsAudio.paused) { stopSpeaking(); resumeListening(); }
+      if (pendingBuffer) { audioCtx.resume().then(flushPending).catch(() => {}); return; }
+      if (currentSource) { stopSpeaking(); resumeListening(); }
     });
 
     function tokens(str) {
@@ -531,11 +522,26 @@
     }, 3000);
 
     function stopSpeaking() {
-      if (ttsAudio) { ttsAudio.onended = null; ttsAudio.onerror = null; ttsAudio.pause(); }
-      if (currentUrl) { URL.revokeObjectURL(currentUrl); currentUrl = null; }
-      if (pendingUrl) { URL.revokeObjectURL(pendingUrl); pendingUrl = null; }
+      if (currentSource) { currentSource.onended = null; try { currentSource.stop(); } catch (e) {} currentSource = null; }
+      pendingBuffer = null;
       if ('speechSynthesis' in window) speechSynthesis.cancel();
       speaking = false;
+    }
+
+    function playBuffer(buffer) {
+      if (currentSource) { currentSource.onended = null; try { currentSource.stop(); } catch (e) {} }
+      const src = audioCtx.createBufferSource();
+      src.buffer = buffer;
+      src.connect(audioCtx.destination);
+      currentSource = src;
+      speaking = true; setState('speaking');
+      src.onended = () => {
+        if (currentSource !== src) return;
+        currentSource = null;
+        speaking = false;
+        if (callActive) resumeListening();
+      };
+      src.start(0);
     }
 
     function startCall() {
@@ -616,32 +622,21 @@
         const blob = await res.blob();
         if (!blob.size) throw new Error('Empty audio');
         if (!callActive) { speaking = false; return; }
+        if (!audioCtx) throw new Error('Audio not unlocked');
 
-        if (ttsAudio) { ttsAudio.onended = null; ttsAudio.onerror = null; }
-        else ttsAudio = new Audio();
+        const bytes = await blob.arrayBuffer();
+        const buffer = await audioCtx.decodeAudioData(bytes);
+        if (!callActive) { speaking = false; return; }
 
-        const url = URL.createObjectURL(blob);
-        currentUrl = url;
-        ttsAudio.src = url;
-
-        let done = false;
-        const finish = () => {
-          if (done) return; done = true;
-          if (currentUrl) { URL.revokeObjectURL(currentUrl); currentUrl = null; }
-          speaking = false;
-          if (callActive) resumeListening();
-        };
-        ttsAudio.onended = finish;
-        ttsAudio.onerror = finish;
-
-        try {
-          await ttsAudio.play();
-        } catch (e) {
-          pendingUrl = url;
+        if (audioCtx.state === 'running') {
+          playBuffer(buffer);
+        } else {
+          // Browser still holds audio: keep the reply, play it on the next tap.
+          pendingBuffer = buffer;
+          audioCtx.resume().then(flushPending).catch(() => {});
           setStatus('Tap to hear Quix');
         }
       } catch (e) {
-        if (ttsAudio) { ttsAudio.onended = null; ttsAudio.onerror = null; }
         quixCaption.textContent = 'Voice error: ' + e.message;
         browserSpeak(text);
       }
