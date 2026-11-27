@@ -293,6 +293,8 @@
 
     /* ---------- AUDIO UNLOCK ---------- */
     function attachGraph() {
+      // Disabled: routing voice through AudioContext can silence playback. Orb uses its built-in animation instead.
+      return;
       if (graphAttached || !audioCtx || !ttsAudio) return;
       try {
         const src = audioCtx.createMediaElementSource(ttsAudio);
