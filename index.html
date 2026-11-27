@@ -342,6 +342,14 @@
         }
       } catch (e) {}
 
+      if (!ttsAudio) ttsAudio = new Audio();
+      if (!ttsAudio.dataset.primed) {
+        // Play a silent clip inside the user's tap so the browser allows later replies to play on their own.
+        ttsAudio.dataset.primed = '1';
+        ttsAudio.src = 'data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=';
+        ttsAudio.play().catch(() => {});
+      }
+
       if (pendingUrl && ttsAudio) {
         lastUnlock = performance.now();
         ttsAudio.src = pendingUrl;
