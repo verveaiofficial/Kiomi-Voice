@@ -1,6 +1,9 @@
-const DEFAULT_CHAT_MODEL = 'gemini-flash-latest';
+const NVIDIA_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
+const DEFAULT_CHAT_MODEL = 'nemotron-3.5-bolt-e4b';
 const DEFAULT_TTS_MODEL = 'gemini-2.5-flash-preview-tts';
 const DEFAULT_VOICE = 'Leda';
+const ELEVEN_VOICE_ID = '21m00Tcm4TlvDq8ikWAM'; // Rachel (ElevenLabs premade)
+const ELEVEN_MODEL_ID = 'eleven_turbo_v2_5';
 
 const TTS_MODEL_CHAIN = [
   'gemini-3.1-flash-tts-preview',
@@ -48,19 +51,32 @@ let brainCache = null;
 let brainCacheTime = 0;
 const BRAIN_TTL = 5 * 60 * 1000;
 
+async function loadKnowledge() {
+  const url = (process.env.SUPABASE_URL || '').replace(/\/$/, '');
+  const key = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!url || !key) return '';
+  try {
+    const r = await fetch(url + '/storage/v1/object/authenticated/kb/knowledge.md', {
+      headers: { Authorization: 'Bearer ' + key, apikey: key }
+    });
+    return r.ok ? (await r.text()).trim() : '';
+  } catch (e) {
+    return '';
+  }
+}
+
 async function loadBrain(host) {
   const now = Date.now();
   if (brainCache && now - brainCacheTime < BRAIN_TTL) return brainCache;
 
   try {
     const base = 'https://' + host;
-    const [insRes, knRes] = await Promise.all([
+    const [insRes, knowledge] = await Promise.all([
       fetch(base + '/instructions.txt'),
-      fetch(base + '/knowledge.txt')
+      loadKnowledge()
     ]);
 
     const instructions = insRes.ok ? (await insRes.text()).trim() : '';
-    const knowledge = knRes.ok ? (await knRes.text()).trim() : '';
 
     brainCache = [
       'You are Quix. Follow these instructions exactly.',
@@ -75,6 +91,63 @@ async function loadBrain(host) {
     return brainCache;
   } catch (e) {
     return brainCache || 'You are Quix.';
+  }
+}
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+async function nvidiaChat(system, messages) {
+  const key = (process.env.NVIDIA_API_KEY || '').trim();
+  if (!key) return { ok: false, error: { status: 500, message: 'Missing NVIDIA_API_KEY in Vercel env.' } };
+
+  let last = { status: 500, message: 'NVIDIA request failed.' };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      const response = await fetch(NVIDIA_URL, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + key },
+        body: JSON.stringify({
+          model: DEFAULT_CHAT_MODEL,
+          messages: [{ role: 'system', content: system }, ...messages],
+          temperature: 0.8,
+          top_p: 0.95,
+          max_tokens: 1024
+        })
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) return { ok: true, data };
+
+      last = {
+        status: response.status,
+        message: (data && data.error && data.error.message) || data.detail || 'NVIDIA error.'
+      };
+      if (response.status === 429 || response.status >= 500) { await sleep(700); continue; }
+      break;
+    } catch (e) {
+      last = { status: 500, message: 'Network error.' };
+      break;
+    }
+  }
+  return { ok: false, error: last };
+}
+
+async function elevenTts(text) {
+  const key = (process.env.ELEVENLABS_API_KEY || '').trim();
+  if (!key) return null;
+  try {
+    const response = await fetch(
+      'https://api.elevenlabs.io/v1/text-to-speech/' + ELEVEN_VOICE_ID + '?output_format=mp3_44100_128',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'xi-api-key': key, Accept: 'audio/mpeg' },
+        body: JSON.stringify({ text: text.slice(0, 5000), model_id: ELEVEN_MODEL_ID })
+      }
+    );
+    if (!response.ok) return null;
+    return Buffer.from(await response.arrayBuffer());
+  } catch (e) {
+    return null;
   }
 }
 
@@ -121,11 +194,10 @@ module.exports = async function handler(req, res) {
   if (req.method !== 'POST') return res.status(405).json({ error: 'Use POST.' });
 
   const keys = getKeys();
-  if (!keys.length) return res.status(500).json({ error: 'Missing GEMINI_API_KEY(S) in Vercel env.' });
-
   const body = parseBody(req);
 
   if (body.mode === 'models') {
+    if (!keys.length) return res.status(500).json({ error: 'Missing GEMINI_API_KEY(S) in Vercel env.' });
     try {
       const response = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=100', {
         headers: { 'x-goog-api-key': keys[0] }
@@ -156,6 +228,15 @@ module.exports = async function handler(req, res) {
     const voice = String(body.voice || DEFAULT_VOICE).trim();
 
     if (!text) return res.status(400).json({ error: 'No text to speak.' });
+
+    const mp3 = await elevenTts(text);
+    if (mp3 && mp3.length) {
+      res.setHeader('Content-Type', 'audio/mpeg');
+      res.setHeader('Cache-Control', 'no-store');
+      return res.status(200).send(mp3);
+    }
+
+    if (!keys.length) return res.status(500).json({ error: 'ElevenLabs failed and no GEMINI_API_KEY(S) for fallback.' });
 
     const requested = String(body.model || DEFAULT_TTS_MODEL).trim();
     const modelChain = [requested, ...TTS_MODEL_CHAIN].filter((m, i, a) => m && a.indexOf(m) === i);
@@ -206,32 +287,26 @@ module.exports = async function handler(req, res) {
     return res.status(200).send(pcmToWav(allPcm, finalSampleRate));
   }
 
-  const model = String(body.model || DEFAULT_CHAT_MODEL).trim();
   const messages = Array.isArray(body.messages) ? body.messages : [];
 
-  const contents = messages
+  const history = messages
     .filter(m => m && typeof m.text === 'string' && m.text.trim())
     .slice(-16)
     .map(m => ({
-      role: m.role === 'assistant' ? 'model' : 'user',
-      parts: [{ text: m.text.trim().slice(0, 2000) }]
+      role: m.role === 'assistant' ? 'assistant' : 'user',
+      content: m.text.trim().slice(0, 2000)
     }));
 
-  if (!contents.length) return res.status(400).json({ error: 'No message received.' });
+  if (!history.length) return res.status(400).json({ error: 'No message received.' });
 
   const brain = await loadBrain(req.headers.host);
 
-  const result = await geminiPost('models/' + encodeURIComponent(model) + ':generateContent', {
-    systemInstruction: { parts: [{ text: brain }] },
-    contents,
-    generationConfig: { temperature: 0.8, topP: 0.95, maxOutputTokens: 1024 }
-  }, keys);
+  const result = await nvidiaChat(brain, history);
 
   if (!result.ok) return res.status(result.error.status).json({ error: result.error.message });
 
-  let reply = ((result.data.candidates && result.data.candidates[0] && result.data.candidates[0].content && result.data.candidates[0].content.parts) || [])
-    .map(p => p.text || '')
-    .join(' ')
+  let reply = String((result.data.choices && result.data.choices[0] && result.data.choices[0].message && result.data.choices[0].message.content) || '')
+    .replace(/<think>[\s\S]*?<\/think>/g, '')
     .trim();
 
   if (!reply) reply = 'I could not get that.';
