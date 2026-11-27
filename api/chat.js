@@ -1,6 +1,6 @@
 const NVIDIA_URL = 'https://integrate.api.nvidia.com/v1/chat/completions';
 const DEFAULT_CHAT_MODEL = 'nvidia/nemotron-3.5-bolt-e4b';
-const ELEVEN_VOICE_ID = '21m00Tcm4TlvDq8ikWAM'; // Rachel (ElevenLabs premade)
+const ELEVEN_VOICE_ID = 'hpp4J3VqNfWAUOO0d1Us';
 const ELEVEN_MODEL_ID = 'eleven_turbo_v2_5';
 
 const TTS_MODEL_CHAIN = [

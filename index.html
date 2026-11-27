@@ -643,7 +643,7 @@
         }
       } catch (e) {
         if (ttsAudio) { ttsAudio.onended = null; ttsAudio.onerror = null; }
-        setStatus('Voice error: ' + e.message);
+        quixCaption.textContent = 'Voice error: ' + e.message;
         browserSpeak(text);
       }
     }
