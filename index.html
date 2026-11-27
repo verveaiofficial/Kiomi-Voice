@@ -583,7 +583,7 @@
           await ttsAudio.play();
         } catch (e) {
           pendingUrl = url;
-          setStatus('Tap anywhere to unlock her voice');
+
         }
       } catch (e) {
         if (ttsAudio) { ttsAudio.onended = null; ttsAudio.onerror = null; }
