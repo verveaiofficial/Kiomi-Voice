@@ -327,6 +327,7 @@
         lastUnlock = performance.now();
         ttsAudio.src = pendingUrl;
         pendingUrl = null;
+        setState('speaking');
         ttsAudio.play().catch(() => {});
       }
 
@@ -583,7 +584,7 @@
           await ttsAudio.play();
         } catch (e) {
           pendingUrl = url;
-
+          setStatus('Tap to hear Quix');
         }
       } catch (e) {
         if (ttsAudio) { ttsAudio.onended = null; ttsAudio.onerror = null; }
