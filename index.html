@@ -153,7 +153,7 @@
 
   <div id="sheet">
     <div class="sheet-head">
-      <div class="sheet-title">MODELS</div>
+      <div class="sheet-title">SETTINGS</div>
       <button class="icon-btn" id="sheetClose" aria-label="Close settings">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
           <path d="M18 6 6 18"></path>
@@ -163,23 +163,8 @@
     </div>
 
     <div class="sheet-group">
-      <div class="sheet-label">Chat model</div>
-      <div class="chips" id="chatChips"></div>
-    </div>
-
-    <div class="sheet-group">
-      <div class="sheet-label">Voice (TTS) model</div>
-      <div class="chips" id="ttsChips"></div>
-    </div>
-
-    <div class="sheet-group">
       <div class="sheet-label">Listening language</div>
       <div class="chips" id="langChips"></div>
-    </div>
-
-    <div class="sheet-group">
-      <div class="sheet-label">Voice</div>
-      <div class="chips" id="voiceChips"></div>
     </div>
 
     <button class="sheet-done" id="sheetDone">Done</button>
@@ -196,10 +181,7 @@
     const sheet = document.getElementById('sheet');
     const sheetClose = document.getElementById('sheetClose');
     const sheetDone = document.getElementById('sheetDone');
-    const chatChips = document.getElementById('chatChips');
-    const ttsChips = document.getElementById('ttsChips');
     const langChips = document.getElementById('langChips');
-    const voiceChips = document.getElementById('voiceChips');
 
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
@@ -225,25 +207,16 @@
     const history = [];
 
     /* ---------- PICKER STATE ---------- */
-    let CHAT_MODELS = ['gemini-flash-latest', 'gemini-flash-lite-latest', 'gemini-3-flash-preview'];
-    let TTS_MODELS = ['gemini-2.5-flash-preview-tts', 'gemini-3.1-flash-tts-preview'];
     const LANGS = [
       { id: 'en-US', label: 'English' },
       { id: 'bn-BD', label: 'Bengali' }
     ];
-    const VOICES = ['Leda', 'Sulafat', 'Aoede', 'Zephyr', 'Kore', 'Fenrir'];
 
     function store(key, value) { try { localStorage.setItem(key, value); } catch (e) {} }
     function read(key, fallback) { try { return localStorage.getItem(key) || fallback; } catch (e) { return fallback; } }
 
-    let chatModel = read('quix_chat_model', 'gemini-flash-latest');
-    let ttsModel = read('quix_tts_model', 'gemini-2.5-flash-preview-tts');
     let listenLang = read('quix_lang', 'en-US');
-    let voiceName = read('quix_voice', 'Leda');
-    if (!VOICES.includes(voiceName)) voiceName = 'Leda';
     if (!LANGS.some(l => l.id === listenLang)) listenLang = 'en-US';
-
-    function pretty(id) { return String(id).replace(/gemini/g, 'quix'); }
 
     /* ---------- LIVE ORB ---------- */
     const canvas = document.getElementById('orbCanvas');
@@ -367,17 +340,6 @@
       setTimeout(() => { el.classList.remove('press'); fn(); }, 140);
     }
 
-    function renderChips(container, list, current, onPick) {
-      container.innerHTML = '';
-      list.forEach(item => {
-        const chip = document.createElement('button');
-        chip.className = 'chip' + (item === current ? ' active' : '');
-        chip.textContent = pretty(item);
-        chip.addEventListener('click', () => press(chip, () => onPick(item)));
-        container.appendChild(chip);
-      });
-    }
-
     function renderLangChips() {
       langChips.innerHTML = '';
       LANGS.forEach(l => {
@@ -402,32 +364,7 @@
       }
     }
 
-    function renderAllChips() {
-      renderChips(chatChips, CHAT_MODELS, chatModel, item => { chatModel = item; store('quix_chat_model', item); renderAllChips(); });
-      renderChips(ttsChips, TTS_MODELS, ttsModel, item => { ttsModel = item; store('quix_tts_model', item); renderAllChips(); });
-      renderChips(voiceChips, VOICES, voiceName, item => { voiceName = item; store('quix_voice', item); renderAllChips(); });
-      renderLangChips();
-    }
-
-    async function loadModels() {
-      try {
-        const res = await fetch('/api/chat', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ mode: 'models' })
-        });
-        const data = await res.json();
-        const bad = /(pro|gemma|deep-research|omni)/i;
-        const chatList = (data.chat || []).filter(m => !bad.test(m));
-        const ttsList = (data.tts || []).filter(m => !bad.test(m));
-        if (chatList.length) CHAT_MODELS = chatList;
-        if (ttsList.length) TTS_MODELS = ttsList;
-        if (!CHAT_MODELS.includes(chatModel)) { chatModel = CHAT_MODELS.find(m => /flash/.test(m)) || CHAT_MODELS[0]; store('quix_chat_model', chatModel); }
-        if (!TTS_MODELS.includes(ttsModel)) { ttsModel = TTS_MODELS.find(m => /flash/.test(m)) || TTS_MODELS[0]; store('quix_tts_model', ttsModel); }
-        renderAllChips();
-      } catch (e) {}
-    }
-
-    function openSheet() { sheetOverlay.classList.add('open'); sheet.classList.add('open'); loadModels(); }
+    function openSheet() { sheetOverlay.classList.add('open'); sheet.classList.add('open'); }
     function closeSheet() { sheetOverlay.classList.remove('open'); sheet.classList.remove('open'); }
 
     gearBtn.addEventListener('click', () => press(gearBtn, openSheet));
@@ -435,8 +372,7 @@
     sheetDone.addEventListener('click', () => press(sheetDone, closeSheet));
     sheetOverlay.addEventListener('click', closeSheet);
 
-    renderAllChips();
-    loadModels();
+    renderLangChips();
 
     /* ---------- CALL LOGIC ---------- */
     function setStatus(text) { statusEl.textContent = text; }
@@ -581,7 +517,7 @@
       try {
         const res = await fetch('/api/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ messages: history.slice(-16), model: chatModel })
+          body: JSON.stringify({ messages: history.slice(-16) })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || 'API failed');
@@ -602,7 +538,7 @@
       speaking = true; setState('speaking');
 
       try {
-        const ttsBody = JSON.stringify({ mode: 'tts', text, model: ttsModel, voice: voiceName });
+        const ttsBody = JSON.stringify({ mode: 'tts', text });
 
         let res = await fetch('/api/chat', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
